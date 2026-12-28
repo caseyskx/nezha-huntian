@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#07131a">
+<title>哪吒监控</title>
+<link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<canvas id="bg" aria-hidden="true"></canvas><div id="photo" hidden></div>
+<div class="wrap">
+<header class="glass">
+ <div class="brand"><span id="logo"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="10.5" fill="none" stroke="#edc070" stroke-width="3.4"/><path d="M2 19C9 24 11 7 17 10s4 9 10 2" fill="none" stroke="#e5452b" stroke-width="4" stroke-linecap="round"/></svg></span><span id="site">哪吒监控</span></div>
+ <nav><a href="#overview">总览</a><a href="#services">服务监控</a><a href="#network">网络质量</a></nav>
+ <div class="sp"></div>
+ <span id="clock" class="dim" style="padding:0 8px"></span>
+ <button class="btn" id="openP" aria-label="搜索"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>搜索</span><kbd>Ctrl K</kbd></button>
+ <a class="btn" href="/dashboard/" aria-label="管理后台"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c2-7 14-7 16 0"/></svg><span id="adm">登录</span></a>
+ <button class="btn" id="openL" aria-label="外观"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg><span>外观</span></button>
+</header>
+
+<div id="boot"><p class="dim">正在连接面板…</p></div>
+<div id="gate" hidden><h1>需要登录</h1><p class="lead">这个面板没有对游客开放。</p><a class="btn" href="/dashboard/login">去登录</a></div>
+<main id="overview" hidden>
+ <section class="hero">
+  <div><h1 id="ttl"></h1><p class="lead" id="lead"></p>
+   <div class="kpi" id="kpi"></div></div>
+  <svg id="ring" viewBox="0 0 330 330" role="img" aria-label="每段圆弧代表一台服务器"></svg>
+  <div class="glass live"><div class="row"><h2>全网实时带宽</h2><div class="sp"></div><button class="btn sm" id="pause">暂停</button></div>
+   <div class="big"><div><b id="bd"></b><span class="key" style="--c:var(--down)"><i></i>下行</span></div><div><b id="bu"></b><span class="key" style="--c:var(--up)"><i></i>上行</span></div></div>
+   <div class="ch"><svg id="liveC"></svg></div></div>
+ </section>
+ <div class="bar"><div class="seg glass grp" id="grp"></div><div class="sp"></div>
+  <label class="field glass"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input id="q" placeholder="名称、系统、CPU" aria-label="筛选服务器"></label>
+  <label class="field glass"><select id="sort" aria-label="排序"><option value="d">默认顺序</option><option value="cpu">CPU 从高到低</option><option value="mem">内存从高到低</option><option value="disk">磁盘从高到低</option><option value="net">网速从高到低</option><option value="up">运行最久</option></select></label>
+  <div class="seg glass" id="mode"><button data-v="card">卡片</button><button data-v="compact">紧凑</button><button data-v="table">列表</button></div></div>
+ <div id="list"></div>
+</main>
+
+<main id="services" hidden>
+ <div class="vh"><h1 id="svcT"></h1><p class="lead" id="svcP"></p></div>
+ <div class="glass svc" id="svc" hidden></div>
+ <div class="glass pad" id="quotaBox" hidden style="margin-top:var(--gap)"><h2>周期流量</h2><div id="quota" style="display:grid;gap:18px;margin-top:18px"></div></div>
+</main>
+
+<main id="network" hidden>
+ <div class="vh"><h1 id="netT"></h1><p class="lead" id="netP"></p></div>
+ <div class="glass tbl nw" id="net" hidden></div>
+</main>
+
+<footer><span id="ver"></span><span id="desc"></span><span id="links"></span></footer>
+</div>
+
+<dialog class="sheet glass" id="sheet" aria-label="服务器详情"><div class="in" id="det"></div></dialog>
+<dialog class="glass" id="palette" aria-label="快速搜索"><input id="pq" placeholder="跳转到服务器、页面或操作" aria-label="快速搜索"><ul id="pl"></ul></dialog>
+<dialog class="sheet glass" id="look" aria-label="外观"><div class="in">
+ <div class="row"><h2>外观</h2><div class="sp"></div><button class="x" data-close aria-label="关闭"><svg class="i" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+ <div><p style="margin-bottom:8px">背景</p><div class="sw" id="sw"></div></div>
+ <label class="btn" for="img" style="justify-content:center;display:flex;cursor:pointer">换成自己的图片</label><input type="file" id="img" accept="image/*" hidden><p class="dim sm" id="imgm">只保存在这台设备的浏览器里。</p>
+ <label>玻璃模糊<input type="range" id="blur" min="0" max="48"></label>
+ <label>玻璃深浅<input type="range" id="alpha" min="15" max="90"></label>
+ <label>圆角<input type="range" id="rad" min="4" max="32"></label>
+ <button class="btn" id="reset" style="justify-content:center">恢复默认</button></div></dialog>
+<div id="tip" hidden></div>
+<div id="conn" class="glass" role="status" hidden>实时连接已断开，正在重连…</div>
+
+<script type="module" src="/assets/app.js"></script>
+</body>
+</html>
