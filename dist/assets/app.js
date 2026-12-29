@@ -57,7 +57,6 @@ const st = { servers: [], groups: [], setting: null, user: null, now: 0, got: fa
 const ui = { g: "all", q: "", sort: "d", mode: "card" };
 const buf = new Map(); // serverId -> 实时采样
 const total = { t: [], d: [], u: [] };
-let hi = null;
 
 const noteCache = new Map();
 function parseNote(s) {
@@ -137,7 +136,8 @@ function receive(m) {
 function push(b, o) { for (const k in o) { b[k].push(o[k]); if (b[k].length > N) b[k].shift(); } }
 
 /* ---------- 图表 ---------- */
-let ro;
+const FLOW_MS = 60000; // 实时曲线显示最近 60 秒
+let ro, uid = 0;
 function chart(el, ser, t, fmt, o = {}) {
   if (!el) return;
   el._c = [ser, t, fmt, o];
@@ -146,27 +146,34 @@ function chart(el, ser, t, fmt, o = {}) {
   const w = el.clientWidth, h = el.clientHeight;
   if (!w || !h) return;
   const L = o.spark ? 0 : 72, B = o.spark ? 2 : 24, T = 6;
+  if (o.flow) { const n = Math.max(0, t.findIndex((v) => v >= t[t.length - 1] - FLOW_MS) - 1); t = t.slice(n); ser = ser.map((q) => ({ ...q, d: q.d.slice(n) })); }
   const vals = ser.flatMap((s) => s.d).filter((v) => v != null);
   if (t.length < 2 || !vals.length) {
     el.innerHTML = o.spark ? "" : `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" font-size="14" fill="var(--dim)">${o.wait || "这段时间没有数据"}</text>`;
     el.onpointermove = null;
     return;
   }
-  const mx = o.max || Math.max(...vals) * 1.15 || 1, t0 = t[0], t1 = t[t.length - 1] || t0 + 1;
+  const mx = o.max || Math.max(...vals) * 1.15 || 1, t1 = t[t.length - 1] || t[0] + 1, t0 = o.flow ? t1 - FLOW_MS : t[0];
   const x = (i) => L + ((t[i] - t0) / (t1 - t0 || 1)) * (w - L - 4), y = (v) => T + (1 - Math.min(v, mx) / mx) * (h - T - B);
   let s = "";
   if (!o.spark) {
     for (const f of [0, 0.5, 1]) s += `<line x1="${L}" x2="${w}" y1="${y(mx * f)}" y2="${y(mx * f)}" stroke="rgba(255,255,255,.12)"/><text x="${L - 8}" y="${y(mx * f) + (f === 1 ? 8 : 4)}" text-anchor="end" font-size="13" fill="var(--dim)">${fmt(mx * f)}</text>`;
     const long = t1 - t0 > 864e5 * 1.1;
-    s += `<text x="${L}" y="${h - 4}" font-size="13" fill="var(--dim)">${stamp(t0, long)}</text><text x="${w}" y="${h - 4}" text-anchor="end" font-size="13" fill="var(--dim)">${stamp(t1, long)}</text>`;
+    s += `<text x="${L}" y="${h - 4}" font-size="13" fill="var(--dim)">${o.flow ? `${FLOW_MS / 1000} 秒前` : stamp(t0, long)}</text><text x="${w}" y="${h - 4}" text-anchor="end" font-size="13" fill="var(--dim)">${o.flow ? "现在" : stamp(t1, long)}</text>`;
   }
+  if (o.flow) s += `<clipPath id="k${(el._id ??= ++uid)}"><rect x="${L}" y="0" width="${w - L}" height="${h - B + 2}"/></clipPath><g clip-path="url(#k${el._id})"><g class="flow" style="transform-origin:0 ${y(0)}px">`;
   for (const q of ser) {
     let d = "", pen = false;
     q.d.forEach((v, i) => { if (v == null) { pen = false; return; } d += `${pen ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`; pen = true; });
-    if (ser.length < 3 && !o.spark && !q.d.includes(null)) s += `<path d="${d}L${x(t.length - 1)} ${y(0)}L${L} ${y(0)}Z" fill="${q.c}" opacity=".12"/>`;
-    s += `<path d="${d}" fill="none" stroke="${q.c}" stroke-width="${ser.length > 3 ? 1.6 : 2}" stroke-linejoin="round" stroke-linecap="round"/>`;
+    if (ser.length < 3 && !o.spark && !q.d.includes(null)) s += `<path d="${d}L${x(t.length - 1)} ${y(0)}L${x(0)} ${y(0)}Z" fill="${q.c}" opacity=".12"/>`;
+    s += `<path d="${d}" fill="none" stroke="${q.c}" stroke-width="${ser.length > 3 ? 1.6 : 2}" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
   }
+  if (o.flow) s += "</g></g>";
+  const old = el._last;
+  el._last = { t1, mx };
   el.innerHTML = s + (o.spark ? "" : `<line class="cx" y1="${T}" y2="${h - B}" stroke="#fff" opacity=".5" visibility="hidden"/>`);
+  // 上一帧的位置和纵轴比例作为起点，曲线会连续流动而不是整张跳变
+  if (o.flow && old && t1 > old.t1 && t1 - old.t1 < 10000 && moving()) el.querySelector(".flow").animate([{ transform: `translateX(${((t1 - old.t1) / FLOW_MS) * (w - L - 4)}px) scaleY(${mx / old.mx})` }, { transform: "none" }], { duration: Math.min(3000, t1 - old.t1), easing: "linear" });
   if (o.spark) return;
   el.onpointermove = (e) => {
     const px = e.clientX - el.getBoundingClientRect().left;
@@ -192,30 +199,41 @@ function tip(e, text) {
 }
 document.addEventListener("pointermove", (e) => { const x = e.target.closest?.("[data-t]"); if (x) tip(e, x.dataset.t); else if (!e.target.closest?.("svg")) tip(); });
 
-/* ---------- 金环 ---------- */
-function ring() {
-  const el = $("#ring"), a = st.servers, R = 136, C = 165;
-  const pt = (g, r) => [C + r * Math.sin(g), C - r * Math.cos(g)];
-  const arc = (g, h, r) => `M${pt(g, r)}A${r} ${r} 0 ${h - g > Math.PI ? 1 : 0} 1 ${pt(h, r)}`;
-  const on = a.filter((s) => s.on), many = a.length > 24;
-  // 服务器较多时逐台分段会糊成一圈，改为按状态比例分段
-  const seg = many
-    ? [["ok", on.filter((s) => !warn(s)).length], ["warn", on.filter(warn).length], ["off", a.length - on.length]].filter((x) => x[1])
-    : a.map((s) => [s.on ? (warn(s) ? "warn" : "ok") : "off", 1, s]);
-  const sum = seg.reduce((n, x) => n + x[1], 0) || 1, gap = seg.length > 1 ? Math.min(0.055, 1 / sum) : 0.0005;
-  let at = 0;
-  const parts = seg.map(([k, n, s]) => {
-    const g = (at / sum) * 2 * Math.PI + gap; at += n;
-    const h = (at / sum) * 2 * Math.PI - gap, off = k === "off";
-    const v = s ? (off ? 0 : Math.min(1, worst(s) / 100)) : 1, col = { ok: "var(--ok)", warn: "var(--warn)", off: "var(--bad)" }[k];
-    return `<g ${s ? `data-s="${s.id}"` : `data-f="${k}"`}><path d="${arc(g, h, R)}" fill="none" stroke="rgba(0,0,0,.4)" stroke-width="27" transform="translate(0 5)"/><path d="${arc(g, h, R)}" fill="none" stroke="${off ? "#4a545a" : "url(#gd)"}" stroke-width="${s && hi === s.id ? 30 : 24}"/>${off ? "" : `<path d="${arc(g, h, R - 8)}" fill="none" stroke="#6d4212" stroke-opacity=".55" stroke-width="3"/>`}<path d="${arc(g, h, 112)}" fill="none" stroke="${off ? "var(--bad)" : "rgba(255,255,255,.15)"}" stroke-width="5"/>${v > 0 ? `<path d="${arc(g, g + (h - g) * v, 112)}" fill="none" stroke="${col}" stroke-width="5"/>` : ""}</g>`;
-  }).join("");
-  const s = byId(hi), tx = (y, z, t, c = "var(--ink)", w = 400) => `<text x="165" y="${y}" text-anchor="middle" font-size="${z}" font-weight="${w}" fill="${c}">${t}</text>`;
-  const cut = (n) => (n.length > 13 ? `${n.slice(0, 12)}…` : n);
-  const label = s
-    ? tx(148, 20, esc(cut(s.name)), undefined, 600) + (s.on ? tx(178, 15, `CPU ${p1(s.cpu)} · 内存 ${p1(mem(s))}`, "var(--dim)") + tx(202, 15, `磁盘 ${p1(dsk(s))}`, "var(--dim)") : tx(178, 15, s.last > 0 ? `离线，${agoText(st.now - s.last)}` : "从未上线", "var(--dim)"))
-    : tx(180, a.length > 99 ? 44 : 64, `${on.length}/${a.length}`, undefined, 600) + tx(210, 16, "在线", "var(--dim)");
-  el.innerHTML = `<defs><linearGradient id="gd" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#ffe9b5"/><stop offset=".45" stop-color="#e2ab4e"/><stop offset="1" stop-color="#9c6420"/></linearGradient></defs><circle cx="165" cy="165" r="118" fill="rgba(7,19,26,.62)"/>${parts}<g pointer-events="none">${label}</g>`;
+/* ---------- 动态效果 ---------- */
+const moving = () => document.documentElement.dataset.motion !== "off" && !document.hidden;
+/** 数字从旧值平滑过渡到新值；vals 为数组，由 fmt 负责拼成文字 */
+function roll(el, vals, fmt) {
+  const from = el._v || vals.map(() => 0);
+  cancelAnimationFrame(el._f);
+  el._v = vals;
+  if (!moving() || vals.every((v, i) => v === from[i])) { el.textContent = fmt(...vals); return; }
+  const t0 = performance.now();
+  const step = (t) => {
+    const p = Math.max(0, Math.min(1, (t - t0) / 700)), e = 1 - (1 - p) ** 3;
+    el.textContent = fmt(...vals.map((v, i) => (p < 1 ? from[i] + (v - from[i]) * e : v)));
+    if (p < 1) el._f = requestAnimationFrame(step);
+  };
+  step(t0);
+}
+
+/* ---------- 服务器状态带 ---------- */
+function fleet() {
+  const a = st.servers, on = a.filter((s) => s.on), el = $("#fleet");
+  // 服务器较多时逐台分段会过窄，改为按状态汇总，点击可筛选
+  const seg = a.length > 24
+    ? [["ok", "正常", on.filter((s) => !warn(s)).length], ["warn", "需留意", on.filter(warn).length], ["off", "离线", a.length - on.length]].filter((x) => x[2]).map(([c, n, v]) => ({ c, n, grow: v, v: 100, txt: `${v} 台`, at: `data-f="${c}"`, tip: `${n} ${v} 台，点击筛选` }))
+    : a.map((s) => ({ c: s.on ? (warn(s) ? "warn" : "ok") : "off", n: s.name, grow: 1, v: s.on ? Math.min(100, worst(s)) : 100, txt: s.on ? p1(worst(s)) : "离线", at: `data-s="${s.id}"`, tip: s.on ? `${s.name}\nCPU ${p1(s.cpu)}\n内存 ${p1(mem(s))}\n磁盘 ${p1(dsk(s))}` : `${s.name}\n${s.last > 0 ? `离线，${agoText(st.now - s.last)}` : "从未上线"}` }));
+  const key = JSON.stringify(seg.map((x) => [x.at, x.n]));
+  if (el._k !== key) {
+    el._k = key;
+    el.classList.toggle("slim", seg.length > 8); el.classList.toggle("many", seg.length > 3);
+    el.innerHTML = seg.map((x) => `<button ${x.at} aria-label="${esc(x.n)}"><span class="fb"><i></i></span><span class="fn"><span>${esc(x.n)}</span><b></b></span></button>`).join("");
+  }
+  [...el.children].forEach((b, i) => {
+    const x = seg[i];
+    b.className = x.c; b.style.flexGrow = x.grow; b.dataset.t = x.tip;
+    b.querySelector("i").style.width = `${x.v}%`; b.querySelector("b").textContent = x.txt;
+  });
 }
 
 /* ---------- 总览 ---------- */
@@ -235,22 +253,23 @@ function top() {
   }
   if ($("#lead")._h !== lead) { $("#lead").innerHTML = lead; $("#lead")._h = lead; }
   const sum = (k) => a.reduce((n, s) => n + s[k], 0);
-  $("#kpi").innerHTML = [["累计流量", fb(sum("ti") + sum("to"), 0)], ["内存占用", `${fb(sum("mu"))} / ${fb(sum("mt"))}`], ["TCP 连接", sum("tcp").toLocaleString()], ["磁盘占用", `${fb(sum("du"), 0)} / ${fb(sum("dt"), 0)}`]].map((k) => `<div><b>${k[1]}</b><small>${k[0]}</small></div>`).join("");
+  const K = [["累计流量", [sum("ti") + sum("to")], (v) => fb(v, 0)], ["内存占用", [sum("mu"), sum("mt")], (u, t) => `${fb(u)} / ${fb(t)}`], ["磁盘占用", [sum("du"), sum("dt")], (u, t) => `${fb(u, 0)} / ${fb(t, 0)}`], ["TCP 连接", [sum("tcp")], (v) => Math.round(v).toLocaleString()]];
+  if (!$("#kpi").children.length) $("#kpi").innerHTML = K.map((x) => `<div><b></b><small>${x[0]}</small></div>`).join("");
+  K.forEach((x, n) => roll($("#kpi").children[n].firstChild, x[1], x[2]));
   const i = total.t.length - 1;
-  $("#bd").textContent = fs(total.d[i]); $("#bu").textContent = fs(total.u[i]);
-  chart($("#liveC"), [{ n: "下行", d: total.d, c: "var(--down)" }, { n: "上行", d: total.u, c: "var(--up)" }], total.t, fs, { wait: "正在收集实时数据" });
-  ring();
+  roll($("#bd"), [num(total.d[i])], fs); roll($("#bu"), [num(total.u[i])], fs);
+  chart($("#liveC"), [{ n: "下行", d: total.d, c: "var(--down)" }, { n: "上行", d: total.u, c: "var(--up)" }], total.t, fs, { wait: "正在收集实时数据", flow: 1 });
+  fleet();
 }
 
 const lvl = (v) => (v >= 90 ? "b" : v >= 80 ? "w" : "");
 const bar = (v, k = "") => `<div class="t"><i ${k && `data-b="${k}"`} class="${lvl(v)}" style="width:${Math.min(100, v)}%"></i></div>`;
 const pill = (s) => (!s.on ? '<span class="pill b">× 离线</span>' : warn(s) ? '<span class="pill w">! 需留意</span>' : '<span class="pill">✓ 在线</span>');
 const flag = (s) => `<span class="cc" ${s.cc ? "" : 'data-t="地区未知"'}>${esc(s.cc || "—")}</span>`;
-const ARC = 2 * Math.PI * 40;
 const V = {
   cpu: (s) => p1(s.cpu), di: (s) => fs(s.di), uo: (s) => fs(s.uo), tr: (s) => fb(s.ti + s.to, 0), ld: (s) => s.l[0].toFixed(2), tcp: (s) => s.tcp.toLocaleString(), pr: (s) => s.pr,
   up: (s) => (s.on ? upText(s.up) : "—"), memt: (s) => `${fb(s.mu)} / ${fb(s.mt)}`, dskt: (s) => `${fb(s.du)} / ${fb(s.dt)}`, swpt: (s) => (s.swt ? `${fb(s.su)} / ${fb(s.swt)}` : "未启用"), memp: (s) => p1(mem(s)), dskp: (s) => p1(dsk(s)),
-  sub: (s) => [s.os, s.on ? `已运行 ${upText(s.up)}` : s.last > 0 ? `最后上线 ${agoText(st.now - s.last)}` : "从未上线"].filter(Boolean).join(" · "),
+  sub: (s) => [s.on ? `运行 ${upText(s.up)}` : s.last > 0 ? `最后上线 ${agoText(st.now - s.last)}` : "从未上线", s.os].filter(Boolean).join(" · "),
 };
 const BV = { mem, dsk, swp, cpu: (s) => s.cpu };
 const k = (n, s) => `<span data-k="${n}">${esc(V[n](s))}</span>`;
@@ -270,14 +289,14 @@ function tags(s) {
 }
 function card(s) {
   const m = (n, key, tk) => `<div><p><span class="dim">${n}</span>${k(tk, s)}</p>${bar(BV[key](s), key)}</div>`;
-  return `<article class="glass card ${s.on ? "" : "off"}" tabindex="0" role="button" data-o="${s.id}" data-id="${s.id}" aria-label="${esc(s.name)} 详情"><div class="row">${flag(s)}<div class="grow"><h3>${esc(s.name)}</h3><span class="dim sm">${k("sub", s)}</span></div>${pill(s)}</div>
-<div class="mid"><div class="g"><svg viewBox="0 0 92 92"><circle cx="46" cy="46" r="40" fill="none" stroke="rgba(255,255,255,.13)" stroke-width="7"/><circle data-arc cx="46" cy="46" r="40" fill="none" stroke="var(--gold)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${(ARC * Math.min(100, s.cpu)) / 100} ${ARC}" transform="rotate(-90 46 46)"/></svg><div><b>${k("cpu", s)}</b><small>CPU</small></div></div><div class="m">${m("内存", "mem", "memt")}${m("磁盘", "dsk", "dskt")}${m("Swap", "swp", "swpt")}</div></div>
+  return `<article class="glass card ${s.on ? "" : "off"}" tabindex="0" role="button" data-o="${s.id}" data-id="${s.id}" aria-label="${esc(s.name)} 详情"><div class="row">${flag(s)}<div class="grow"><h3>${esc(s.name)}</h3><span class="dim sm one">${k("sub", s)}</span></div>${pill(s)}</div>
+<div class="m">${m("CPU", "cpu", "cpu")}${m("内存", "mem", "memt")}${m("磁盘", "dsk", "dskt")}${m("Swap", "swp", "swpt")}</div>
 <div class="net"><div class="stack"><span class="key" style="--c:var(--down)"><i></i>下行 <b>${k("di", s)}</b></span><span class="key" style="--c:var(--up)"><i></i>上行 <b>${k("uo", s)}</b></span></div><svg data-sp></svg></div>${tags(s)}
 <div class="foot"><div><b>${k("tr", s)}</b><small>累计流量</small></div><div><b>${k("ld", s)}</b><small>负载</small></div><div><b>${k("tcp", s)}</b><small>TCP</small></div><div><b>${k("pr", s)}</b><small>进程</small></div></div></article>`;
 }
 function tightest() {
-  const a = st.servers.filter((s) => s.on).flatMap((s) => [[s, "内存", mem(s)], [s, "磁盘", dsk(s)]]).sort((x, y) => y[2] - x[2]).slice(0, 5);
-  return `<div><h2>最接近上限</h2><span class="dim sm">在线服务器的内存与磁盘，取前五</span></div><div>${a.map((r) => `<button data-o="${r[0].id}"><span>${esc(r[0].name)} <span class="dim">${r[1]}</span></span><span>${p1(r[2])}</span>${bar(r[2])}</button>`).join("")}</div>`;
+  const a = st.servers.filter((s) => s.on).flatMap((s) => [[s, "内存", mem(s)], [s, "磁盘", dsk(s)]]).sort((x, y) => y[2] - x[2]).slice(0, 4);
+  return `<h2>最接近上限</h2><div>${a.map((r) => `<button data-o="${r[0].id}"><span>${esc(r[0].name)} <span class="dim">${r[1]}</span></span><span>${p1(r[2])}</span>${bar(r[2])}</button>`).join("")}</div>`;
 }
 
 const filters = () => {
@@ -288,8 +307,18 @@ const filters = () => {
   if (ui.g === "ok") f.push(["ok", "正常", (s) => s.on && !warn(s)]);
   return f;
 };
+/** 「最接近上限」占满最后一行剩余的列，避免右下角留空 */
+function fill() {
+  const e = $("#tight");
+  if (!e) return;
+  // 先还原再测量：旧的跨列会撑出多余的列，窗口变窄后算出的列数会偏大
+  e.style.gridColumn = "";
+  const cols = getComputedStyle(e.parentNode).gridTemplateColumns.split(" ").length;
+  e.style.gridColumn = `span ${cols - ((e.parentNode.children.length - 1) % cols)}`;
+}
+addEventListener("resize", fill);
 let order = [], orderAt = 0, sig = "";
-function list(force) {
+function list(force, enter = force) {
   const f = filters();
   if (!f.some((x) => x[0] === ui.g)) ui.g = "all";
   const key = { cpu: (s) => s.cpu, mem, disk: dsk, net: (s) => s.di + s.uo, up: (s) => s.up }[ui.sort];
@@ -310,16 +339,20 @@ function list(force) {
     else if (ui.mode === "table") $("#list").innerHTML = `<div class="glass tbl"><table><thead><tr>${["名称", "状态", "CPU", "内存", "磁盘", "下行", "上行", "累计流量", "负载", "运行"].map((t) => `<th>${t}</th>`).join("")}</tr></thead><tbody>${a.map((s) => `<tr class="go" data-o="${s.id}" data-id="${s.id}"><td><button data-o="${s.id}"><b>${esc(s.name)}</b></button> <span class="dim sm">${esc(s.os)}</span></td><td>${pill(s)}</td><td>${k("cpu", s)}${bar(s.cpu, "cpu")}</td><td>${k("memp", s)}${bar(mem(s), "mem")}</td><td>${k("dskp", s)}${bar(dsk(s), "dsk")}</td><td>${k("di", s)}</td><td>${k("uo", s)}</td><td>${k("tr", s)}</td><td>${k("ld", s)}</td><td>${k("up", s)}</td></tr>`).join("")}</tbody></table></div>`;
     else $("#list").innerHTML = `<div class="cards ${ui.mode === "compact" ? "compact" : ""}">${a.map(card).join("")}${ui.g === "all" && !q && st.servers.some((s) => s.on) ? '<section class="glass card tight" id="tight"></section>' : ""}</div>`;
   }
+  if (enter && moving()) {
+    const box = $("#list").firstElementChild;
+    [...box.querySelectorAll(".card,tbody tr")].slice(0, 16).forEach((e, i) => { e.style.setProperty("--i", i); e.classList.add("enter"); });
+  }
   // 结构未变时只更新数值，保留焦点与悬停状态
   for (const el of $$("#list [data-id]")) {
     const s = byId(el.dataset.id);
     if (!s) continue;
     el.querySelectorAll("[data-k]").forEach((e) => { const v = String(V[e.dataset.k](s)); if (e.textContent !== v) e.textContent = v; });
     el.querySelectorAll("[data-b]").forEach((e) => { const v = BV[e.dataset.b](s); e.style.width = `${Math.min(100, v)}%`; e.className = lvl(v); });
-    el.querySelector("[data-arc]")?.setAttribute("stroke-dasharray", `${(ARC * Math.min(100, s.cpu)) / 100} ${ARC}`);
     const sp = el.querySelector("[data-sp]"), b = buf.get(s.id);
-    if (sp && b && sp.clientWidth) chart(sp, [{ d: b.di, c: "var(--down)" }, { d: b.uo, c: "var(--up)" }], b.t, fs, { spark: 1 });
+    if (sp && b && sp.clientWidth) chart(sp, [{ d: b.di, c: "var(--down)" }, { d: b.uo, c: "var(--up)" }], b.t, fs, { spark: 1, flow: 1 });
   }
+  fill();
   if ($("#tight") && !$("#tight").contains(document.activeElement)) $("#tight").innerHTML = tightest();
 }
 
@@ -545,13 +578,11 @@ document.addEventListener("click", (e) => {
   else if ((x = c("data-o"))) { if (!getSelection().toString()) detail(x.dataset.o); }
   else if (t.matches("dialog")) t.id === "sheet" ? closeSheet() : t.close();
 });
-$("#ring").addEventListener("pointerover", (e) => { const g = e.target.closest("[data-s]"), v = g ? +g.dataset.s : null; if (v !== hi) { hi = v; ring(); } });
-$("#ring").addEventListener("pointerleave", () => { if (hi != null) { hi = null; ring(); } });
 document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); palette(); }
   else if (e.target.matches?.(".card[role=button]") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); detail(e.target.dataset.o); }
 });
-$("#q").oninput = (e) => { ui.q = e.target.value; list(true); };
+$("#q").oninput = (e) => { ui.q = e.target.value; list(true, false); };
 $("#sort").onchange = (e) => { ui.sort = e.target.value; list(true); };
 $("#mode").onclick = (e) => { const v = e.target.dataset.v; if (v) { ui.mode = v; modes(); list(true); save(); } };
 const modes = () => $$("#mode button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === ui.mode));
@@ -584,30 +615,46 @@ $("#openL").onclick = () => $("#look").showModal();
 
 /* ---------- 外观（与后台共用 localStorage.huntian） ---------- */
 // own：访客主动选过内置背景，此后不再使用站点统一的背景图
-const DEF = { bg: "silk", blur: 26, alpha: 50, rad: 22, own: false };
-let L = { ...DEF };
-try {
-  const o = JSON.parse(localStorage.huntian || "{}");
-  for (const key in DEF) if (typeof o[key] === typeof DEF[key]) L[key] = o[key];
-  if (!BG[L.bg]) L.bg = "silk";
-  if (["card", "compact", "table"].includes(o.mode)) ui.mode = o.mode;
-} catch { /* 本地存储不可用时使用默认外观 */ }
+// motion：null 表示跟随系统的“减少动态效果”设置
+const DEF = { bg: "silk", blur: 26, alpha: 50, rad: 18, own: false, motion: null };
+let L = { ...DEF }, photo = "";
+function load() {
+  L = { ...DEF }; photo = "";
+  try {
+    const o = JSON.parse(localStorage.huntian || "{}");
+    for (const key in DEF) if (typeof o[key] === typeof DEF[key]) L[key] = o[key];
+    if (typeof o.motion === "boolean") L.motion = o.motion;
+    if (!BG[L.bg]) L.bg = "silk";
+    if (["card", "compact", "table"].includes(o.mode)) ui.mode = o.mode;
+    photo = localStorage.huntianPhoto || "";
+  } catch { /* 本地存储不可用时使用默认外观 */ }
+}
+load();
 const save = () => { try { localStorage.huntian = JSON.stringify({ ...L, mode: ui.mode }); } catch { /* 同上 */ } };
-let photo = "";
-try { photo = localStorage.huntianPhoto || ""; } catch { /* 同上 */ }
 const setPhoto = (u) => { const p = $("#photo"); p.hidden = !u; p.style.backgroundImage = u ? `linear-gradient(rgba(5,14,20,.4),rgba(5,14,20,.4)),url("${String(u).replace(/["\\\n]/g, encodeURIComponent)}")` : ""; };
 const bgImg = () => photo || (L.own ? "" : siteBg());
 const siteBg = () => (innerWidth < 760 && window.CustomMobileBackgroundImage) || window.CustomBackgroundImage || "";
-function look(p = true) {
-  const r = document.documentElement.style;
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+let painted = "";
+function look() {
+  const r = document.documentElement.style, on = L.motion ?? !calm.matches;
+  document.documentElement.dataset.motion = on ? "on" : "off"; $("#motion").checked = on;
   r.setProperty("--blur", `${L.blur}px`); r.setProperty("--glass-a", L.alpha / 100); r.setProperty("--r", `${L.rad}px`);
   $("#blur").value = L.blur; $("#alpha").value = L.alpha; $("#rad").value = L.rad;
-  $("#sw").innerHTML = Object.entries(BG).map(([key, v]) => `<button data-bg="${key}" aria-pressed="${key === L.bg}"><i style="background:linear-gradient(135deg,rgb(${v[2]}),rgb(${v[3]}) 60%,rgb(${v[4]}))"></i>${v[0]}</button>`).join("");
-  if (p) paintSilk($("#bg"), L.bg);
+  $("#sw").innerHTML = Object.entries(BG).map(([key, v]) => `<button data-bg="${key}" aria-pressed="${key === L.bg && !bgImg()}"><i style="background:linear-gradient(135deg,rgb(${v[2]}),rgb(${v[3]}) 60%,rgb(${v[4]}))"></i>${v[0]}</button>`).join("");
+  if (painted !== L.bg) {
+    paintSilk($("#bg"), L.bg);
+    if (painted && moving()) $("#bg").animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: 600, easing: "ease-out" });
+    painted = L.bg;
+  }
   setPhoto(bgImg());
 }
 $("#sw").onclick = (e) => { const b = e.target.closest("[data-bg]"); if (!b) return; L.bg = b.dataset.bg; L.own = true; photo = ""; try { localStorage.removeItem("huntianPhoto"); } catch { /* 忽略 */ } look(); save(); };
-for (const [id, key] of [["blur", "blur"], ["alpha", "alpha"], ["rad", "rad"]]) $(`#${id}`).oninput = (e) => { L[key] = +e.target.value; look(false); save(); };
+for (const [id, key] of [["blur", "blur"], ["alpha", "alpha"], ["rad", "rad"]]) $(`#${id}`).oninput = (e) => { L[key] = +e.target.value; look(); save(); };
+$("#motion").onchange = (e) => { L.motion = e.target.checked; look(); save(); };
+// 后台或其他标签页修改外观后立即同步
+addEventListener("storage", (e) => { if (!e.key || e.key.startsWith("huntian")) { load(); look(); } });
+calm.addEventListener("change", look);
 $("#img").onchange = async (e) => {
   const f = e.target.files[0];
   if (!f) return;
@@ -615,14 +662,14 @@ $("#img").onchange = async (e) => {
     // 压缩到 1920px 以内再存本地，避免超出 localStorage 配额
     const b = await createImageBitmap(f), z = Math.min(1, 1920 / Math.max(b.width, b.height)), c = document.createElement("canvas");
     c.width = b.width * z; c.height = b.height * z; c.getContext("2d").drawImage(b, 0, 0, c.width, c.height);
-    photo = c.toDataURL("image/jpeg", 0.82); setPhoto(photo);
+    photo = c.toDataURL("image/jpeg", 0.82); look();
     try { localStorage.huntianPhoto = photo; $("#imgm").textContent = "只保存在这台设备的浏览器里。"; } catch { $("#imgm").textContent = "图片太大，刷新后会恢复原背景。"; }
   } catch { $("#imgm").textContent = "无法读取这张图片，请换一张。"; }
   e.target.value = "";
 };
 $("#reset").onclick = () => { L = { ...DEF }; photo = ""; try { localStorage.removeItem("huntianPhoto"); } catch { /* 忽略 */ } look(); save(); };
 let rz, rw = innerWidth;
-addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (innerWidth !== rw) { rw = innerWidth; paintSilk($("#bg"), L.bg); } }, 150); });
+addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (innerWidth !== rw) { rw = innerWidth; paintSilk($("#bg"), L.bg); setPhoto(bgImg()); } }, 150); });
 
 /* ---------- 站点设置与自定义代码 ---------- */
 /** 按文档顺序执行后台「自定义代码」，与官方前台行为一致；这段代码由面板管理员填写 */

@@ -25,9 +25,9 @@
 <div id="gate" hidden><h1>需要登录</h1><p class="lead">这个面板没有对游客开放。</p><a class="btn" href="/dashboard/login">去登录</a></div>
 <main id="overview" hidden>
  <section class="hero">
-  <div><h1 id="ttl"></h1><p class="lead" id="lead"></p>
+  <div class="glass sum"><div><h1 id="ttl"></h1><p class="lead" id="lead"></p></div>
+   <div class="fleet" id="fleet" role="group" aria-label="每段代表一台服务器，长度为最高占用"></div>
    <div class="kpi" id="kpi"></div></div>
-  <svg id="ring" viewBox="0 0 330 330" role="img" aria-label="每段圆弧代表一台服务器"></svg>
   <div class="glass live"><div class="row"><h2>全网实时带宽</h2><div class="sp"></div><button class="btn sm" id="pause">暂停</button></div>
    <div class="big"><div><b id="bd"></b><span class="key" style="--c:var(--down)"><i></i>下行</span></div><div><b id="bu"></b><span class="key" style="--c:var(--up)"><i></i>上行</span></div></div>
    <div class="ch"><svg id="liveC"></svg></div></div>
@@ -62,6 +62,8 @@
  <label>玻璃模糊<input type="range" id="blur" min="0" max="48"></label>
  <label>玻璃深浅<input type="range" id="alpha" min="15" max="90"></label>
  <label>圆角<input type="range" id="rad" min="4" max="32"></label>
+ <label class="chk"><input type="checkbox" id="motion">动态效果</label>
+ <p class="dim sm">管理后台会使用同样的外观。</p>
  <button class="btn" id="reset" style="justify-content:center">恢复默认</button></div></dialog>
 <div id="tip" hidden></div>
 <div id="conn" class="glass" role="status" hidden>实时连接已断开，正在重连…</div>
