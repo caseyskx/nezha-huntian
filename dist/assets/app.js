@@ -302,10 +302,13 @@ function card(s) {
 <div class="foot"><div><b>${k("tr", s)}</b><small>累计流量</small></div><div><b>${k("ld", s)}</b><small>负载</small></div><div><b>${k("tcp", s)}</b><small>TCP</small></div><div><b>${k("pr", s)}</b><small>进程</small></div></div></article>`;
 }
 /* ---------- 最接近上限 ---------- */
-// 名称、占用百分比、已用、总量。CPU 每秒跳动，不参与排名，放在右侧「各项最高」
-const LIMITS = [["内存", mem, "mu", "mt"], ["磁盘", dsk, "du", "dt"], ["Swap", swp, "su", "swt"]];
+/** CPU 瞬时值跳动大，用最近 1 分钟的平均值显示和排名，避免服务器来回换位 */
+const cpuAvg = (s) => { const a = buf.get(s.id)?.cpu.filter(Number.isFinite); return a?.length ? a.reduce((n, v) => n + v, 0) / a.length : s.cpu; };
+const spare = (used, all) => (s) => [`剩 ${fb(Math.max(0, s[all] - s[used]))}`, `共 ${fb(s[all])}`];
+// 按硬件分组：名称、占用百分比、进度条下方的左右两段说明
+const HARD = [["CPU", cpuAvg, (s) => [V.core(s), `负载 ${V.ld(s)}`]], ["内存", mem, spare("mu", "mt")], ["磁盘", dsk, spare("du", "dt")]];
 // 名称、排序依据、显示文字
-const TOPS = [["CPU 最高", (s) => s.cpu, V.cpu], ["负载最高", (s) => s.l[0], V.ld], ["下行最快", (s) => s.di, V.di], ["上行最快", (s) => s.uo, V.uo], ["流量最多", (s) => s.ti + s.to, V.tr], ["连接最多", (s) => s.tcp, V.tcp]];
+const TOPS = [["负载最高", (s) => s.l[0], V.ld], ["Swap 最高", swp, (s) => p1(swp(s))], ["下行最快", (s) => s.di, V.di], ["上行最快", (s) => s.uo, V.uo], ["流量最多", (s) => s.ti + s.to, V.tr], ["连接最多", (s) => s.tcp, V.tcp]];
 const EXPIRE = ["最近到期", (s) => -daysLeft(s), (s) => daysText(daysLeft(s))];
 /** 结构只在行数变化时重建，其余时候原地改数值，否则进度条的入场动画会随每次上报重播 */
 function tight() {
@@ -313,33 +316,32 @@ function tight() {
   if (!e) return;
   const on = st.servers.filter((s) => s.on), span = e._span || 1;
   if (!on.length) return;
-  // 鼠标或键盘停在模块内时保持现有顺序，避免点击时目标被换掉
-  const keep = e._pick && e.matches(":hover,:focus-within") && [...e._pick.rank, ...e._pick.tops].every((r) => byId(r[0])?.on);
-  if (!keep) {
+  // 三组排名的数值变化平缓，始终按当前值排序
+  e._rank = HARD.map((h) => [...on].sort((x, y) => h[1](y) - h[1](x)).slice(0, 3).map((s) => s.id));
+  // 「各项最高」含瞬时网速，鼠标或键盘停在上面时保持不变，避免点击时目标被换掉
+  const held = e._tops && e.querySelector(".tops")?.matches(":hover,:focus-within") && e._tops.every((r) => byId(r[0])?.on);
+  if (!held) {
     const dated = on.filter((s) => Number.isFinite(daysLeft(s)));
-    e._pick = {
-      rank: on.flatMap((s) => LIMITS.filter((l) => s[l[3]] > 0).map((l) => [s.id, l, l[1](s)])).sort((x, y) => y[2] - x[2]).slice(0, 9),
-      tops: (dated.length ? [...TOPS.slice(0, 5), EXPIRE] : TOPS).map((t) => [(t === EXPIRE ? dated : on).reduce((m, s) => (t[1](s) > t[1](m) ? s : m)).id, t]),
-    };
+    e._tops = (dated.length ? [...TOPS.slice(0, 5), EXPIRE] : TOPS).map((t) => [(t === EXPIRE ? dated : on).reduce((m, s) => (t[1](s) > t[1](m) ? s : m)).id, t]);
   }
-  // 只占一列时与普通卡片等高，仅列 4 项；更宽时每列 3 项，最后一列留给「各项最高」
-  const rank = e._pick.rank.slice(0, span < 2 ? 4 : Math.min(3, span - 1) * 3), { tops } = e._pick;
-  const key = `${rank.length}/${tops.length}`;
+  // 只占一列时空间有限，每组列 2 台
+  const rank = e._rank.map((ids) => ids.slice(0, span < 2 ? 2 : 3)), tops = e._tops;
+  const key = `${rank.map((r) => r.length)}/${tops.length}`;
   if (e._key !== key) {
     e._key = key;
-    e.innerHTML = `<div class="lim"><div class="row"><h2 class="grow">最接近上限</h2><span class="sm" data-over></span></div><div class="rk">${rank.map(() => `<button><span class="one"><b></b> <span class="dim"></span></span><b></b>${bar(0)}<small></small><small></small></button>`).join("")}</div></div>
+    e.innerHTML = `<div class="lim"><div class="row"><h2 class="grow">最接近上限</h2><span class="sm" data-over></span></div><div class="hw">${HARD.map((h, i) => `<section class="rk"><h3>${h[0]}${i ? "" : "<span> 1 分钟平均</span>"}</h3>${rank[i].map(() => `<button><span class="one"></span><b></b>${bar(0)}<small></small><small></small></button>`).join("")}</section>`).join("")}</div></div>
 <div class="tops"><h2>各项最高</h2>${tops.map(() => '<button><span class="dim"></span><span class="one"></span><b></b></button>').join("")}</div>`;
   }
   const set = (el, v) => { if (el.textContent !== v) el.textContent = v; };
-  const over = on.flatMap((s) => LIMITS.map((l) => l[1](s))).filter((v) => v >= 80).length, o = e.querySelector("[data-over]");
+  const over = on.flatMap((s) => HARD.map((h) => h[1](s))).filter((v) => v >= 80).length, o = e.querySelector("[data-over]");
   set(o, over ? `${over} 项超过 80%` : "全部低于 80%"); o.className = `sm ${over ? "wtx" : "dim"}`;
-  e.querySelectorAll(".rk button").forEach((b, i) => {
-    const [id, [n, f, u, t]] = rank[i], s = byId(id), v = f(s), i2 = b.querySelector(".t i"), sm = b.querySelectorAll("small");
-    b.dataset.o = id;
-    set(b.querySelector(".one b"), s.name); set(b.querySelector(".dim"), n); set(b.children[1], p1(v));
-    i2.style.width = `${Math.min(100, v)}%`; i2.className = lvl(v);
-    set(sm[0], `${fb(s[u])} / ${fb(s[t])}`); set(sm[1], `剩 ${fb(Math.max(0, s[t] - s[u]))}`);
-  });
+  e.querySelectorAll(".rk").forEach((g, n) => g.querySelectorAll("button").forEach((b, i) => {
+    const s = byId(rank[n][i]), v = HARD[n][1](s), fillBar = b.querySelector(".t i"), sm = b.querySelectorAll("small"), note = HARD[n][2](s);
+    b.dataset.o = s.id;
+    set(b.children[0], s.name); set(b.children[1], p1(v));
+    fillBar.style.width = `${Math.min(100, v)}%`; fillBar.className = lvl(v);
+    set(sm[0], note[0]); set(sm[1], note[1]);
+  }));
   e.querySelectorAll(".tops button").forEach((b, i) => {
     const [id, [n, , text]] = tops[i], s = byId(id);
     b.dataset.o = id; set(b.children[0], n); set(b.children[1], s.name); set(b.children[2], text(s));
@@ -366,6 +368,8 @@ function fill() {
   // 与其他卡片并排且只占一列时精简内容；手机上独占一行，可以完整显示
   e.classList.toggle("thin", e._span < 2 && cols > 1);
   e.classList.toggle("solo", cols < 2);
+  // 占两列时宽度只够放下三组排名
+  e.classList.toggle("mid", e._span === 2);
 }
 addEventListener("resize", () => { fill(); tight(); });
 // 列表各列的固定宽度，按最长的数值预留；名称列占用剩余空间。若由内容决定列宽，网速变化会让整张表抽动
