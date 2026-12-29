@@ -13,6 +13,6 @@ jobs:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
             # 面板只识别名为 dist.zip 的附件，且压缩包内只能有 dist/ 开头的路径
             - run: zip -rD dist.zip dist
-            - run: gh release create "$GITHUB_REF_NAME" dist.zip --title "$GITHUB_REF_NAME" --notes "在面板的「前端管理」中填写本仓库地址即可安装。"
+            - run: gh release create "$GITHUB_REF_NAME" dist.zip --title "混天" --notes "在面板的「前端管理」中填写本仓库地址即可安装。"
               env:
                   GH_TOKEN: ${{ github.token }}

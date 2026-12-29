@@ -13,7 +13,8 @@ const fb = (b, d = 1) => {
   const u = ["B", "KB", "MB", "GB", "TB", "PB"];
   let i = 0;
   b = num(b);
-  while (b >= 1024 && i < 5) { b /= 1024; i++; }
+  // 1023.5 起四舍五入会显示成 1024，直接进位到下一个单位
+  while (b >= 1023.5 && i < 5) { b /= 1024; i++; }
   return `${b.toFixed(i && b < 100 ? d : 0)} ${u[i]}`;
 };
 const fs = (b) => `${fb(b)}/s`;
@@ -70,6 +71,9 @@ function parseNote(s) {
   } catch { return {}; }
 }
 
+/** Agent 把每种型号上报为“型号 数量 Physical/Virtual Core”；多种型号相加，识别不出时为 0，界面不显示 */
+const coreCount = (list) => (list || []).reduce((n, c) => n + num(/(\d+)\s+(?:\w+\s+)?Core\s*$/i.exec(c)?.[1]), 0);
+
 function normalize(s, now) {
   const h = s.host || {}, x = s.state || {}, note = parseNote(s);
   const last = Date.parse(s.last_active) || 0;
@@ -79,7 +83,7 @@ function normalize(s, now) {
     // GeoIP 可能误判，公开备注里的 countryCode 优先
     cc: String(note.countryCode || s.country_code || "").toUpperCase().slice(0, 2),
     os: [h.platform, h.platform_version].filter(Boolean).join(" "),
-    cpuN: (h.cpu || []).join("、"), arch: h.arch || "", ver: h.version || "", gpuN: h.gpu || [],
+    cpuN: (h.cpu || []).join("、"), cores: coreCount(h.cpu), arch: h.arch || "", ver: h.version || "", gpuN: h.gpu || [],
     mt: num(h.mem_total), dt: num(h.disk_total), swt: num(h.swap_total), boot: num(h.boot_time),
     cpu: num(x.cpu), mu: num(x.mem_used), su: num(x.swap_used), du: num(x.disk_used),
     ti: num(x.net_in_transfer), to: num(x.net_out_transfer), di: num(x.net_in_speed), uo: num(x.net_out_speed),
@@ -222,7 +226,7 @@ function fleet() {
   // 服务器较多时逐台分段会过窄，改为按状态汇总，点击可筛选
   const seg = a.length > 24
     ? [["ok", "正常", on.filter((s) => !warn(s)).length], ["warn", "需留意", on.filter(warn).length], ["off", "离线", a.length - on.length]].filter((x) => x[2]).map(([c, n, v]) => ({ c, n, grow: v, v: 100, txt: `${v} 台`, at: `data-f="${c}"`, tip: `${n} ${v} 台，点击筛选` }))
-    : a.map((s) => ({ c: s.on ? (warn(s) ? "warn" : "ok") : "off", n: s.name, grow: 1, v: s.on ? Math.min(100, worst(s)) : 100, txt: s.on ? p1(worst(s)) : "离线", at: `data-s="${s.id}"`, tip: s.on ? `${s.name}\nCPU ${p1(s.cpu)}\n内存 ${p1(mem(s))}\n磁盘 ${p1(dsk(s))}` : `${s.name}\n${s.last > 0 ? `离线，${agoText(st.now - s.last)}` : "从未上线"}` }));
+    : a.map((s) => ({ c: s.on ? (warn(s) ? "warn" : "ok") : "off", n: s.name, grow: 1, v: s.on ? Math.min(100, worst(s)) : 100, txt: s.on ? p1(worst(s)) : "离线", at: `data-s="${s.id}"`, tip: s.on ? `${s.name}\nCPU ${p1(s.cpu)}${s.cores ? `（${V.core(s)}）` : ""}\n内存 ${p1(mem(s))}\n磁盘 ${p1(dsk(s))}` : `${s.name}\n${s.last > 0 ? `离线，${agoText(st.now - s.last)}` : "从未上线"}` }));
   const key = JSON.stringify(seg.map((x) => [x.at, x.n]));
   if (el._k !== key) {
     el._k = key;
@@ -267,36 +271,79 @@ const bar = (v, k = "") => `<div class="t"><i ${k && `data-b="${k}"`} class="${l
 const pill = (s) => (!s.on ? '<span class="pill b">× 离线</span>' : warn(s) ? '<span class="pill w">! 需留意</span>' : '<span class="pill">✓ 在线</span>');
 const flag = (s) => `<span class="cc" ${s.cc ? "" : 'data-t="地区未知"'}>${esc(s.cc || "—")}</span>`;
 const V = {
-  cpu: (s) => p1(s.cpu), di: (s) => fs(s.di), uo: (s) => fs(s.uo), tr: (s) => fb(s.ti + s.to, 0), ld: (s) => s.l[0].toFixed(2), tcp: (s) => s.tcp.toLocaleString(), pr: (s) => s.pr,
+  core: (s) => (s.cores ? `${s.cores} 核` : ""), cpu: (s) => p1(s.cpu), di: (s) => fs(s.di), uo: (s) => fs(s.uo), tr: (s) => fb(s.ti + s.to, 0), ld: (s) => s.l[0].toFixed(2), tcp: (s) => s.tcp.toLocaleString(), pr: (s) => s.pr,
   up: (s) => (s.on ? upText(s.up) : "—"), memt: (s) => `${fb(s.mu)} / ${fb(s.mt)}`, dskt: (s) => `${fb(s.du)} / ${fb(s.dt)}`, swpt: (s) => (s.swt ? `${fb(s.su)} / ${fb(s.swt)}` : "未启用"), memp: (s) => p1(mem(s)), dskp: (s) => p1(dsk(s)),
   sub: (s) => [s.on ? `运行 ${upText(s.up)}` : s.last > 0 ? `最后上线 ${agoText(st.now - s.last)}` : "从未上线", s.os].filter(Boolean).join(" · "),
 };
 const BV = { mem, dsk, swp, cpu: (s) => s.cpu };
 const k = (n, s) => `<span data-k="${n}">${esc(V[n](s))}</span>`;
 
+/** 距账单到期的天数；没有填写返回 NaN，长期有效返回 Infinity */
+const daysLeft = (s) => {
+  const e = s.note.billingDataMod?.endDate;
+  return !e ? NaN : String(e).startsWith("0000") ? Infinity : Math.ceil((Date.parse(e) - Date.now()) / 864e5);
+};
+const daysText = (d) => (d < 0 ? `已过期 ${-d} 天` : `剩余 ${d} 天`);
 /** 官方约定的套餐/账单备注：planDataMod、billingDataMod */
 function tags(s) {
-  const p = s.note.planDataMod || {}, b = s.note.billingDataMod || {}, out = [];
-  if (b.endDate) {
-    const forever = String(b.endDate).startsWith("0000"), d = Math.ceil((Date.parse(b.endDate) - Date.now()) / 864e5);
-    if (forever) out.push(["长期有效", ""]);
-    else if (Number.isFinite(d)) out.push(d < 0 ? [`已过期 ${-d} 天`, "b"] : [`剩余 ${d} 天`, d <= 14 ? "w" : ""]);
-  }
+  const p = s.note.planDataMod || {}, b = s.note.billingDataMod || {}, out = [], d = daysLeft(s);
+  if (d === Infinity) out.push(["长期有效", ""]);
+  else if (Number.isFinite(d)) out.push([daysText(d), d < 0 ? "b" : d <= 14 ? "w" : ""]);
   if (b.amount && b.amount !== "0") out.push([b.amount === "-1" ? "按量付费" : `${b.amount}${b.cycle ? ` / ${b.cycle}` : ""}`, ""]);
   for (const key of ["bandwidth", "trafficVol"]) if (p[key]) out.push([p[key], ""]);
   for (const key of ["networkRoute", "extra"]) for (const t of String(p[key] || "").split(",")) if (t.trim()) out.push([t.trim(), ""]);
   return out.length ? `<div class="tags">${out.slice(0, 6).map(([t, c]) => `<span class="pill n ${c}">${esc(t)}</span>`).join("")}</div>` : "";
 }
 function card(s) {
-  const m = (n, key, tk) => `<div><p><span class="dim">${n}</span>${k(tk, s)}</p>${bar(BV[key](s), key)}</div>`;
+  const m = (n, key, tk) => `<div><p><span class="dim">${n}${key === "cpu" ? ` ${k("core", s)}` : ""}</span>${k(tk, s)}</p>${bar(BV[key](s), key)}</div>`;
   return `<article class="glass card ${s.on ? "" : "off"}" tabindex="0" role="button" data-o="${s.id}" data-id="${s.id}" aria-label="${esc(s.name)} 详情"><div class="row">${flag(s)}<div class="grow"><h3>${esc(s.name)}</h3><span class="dim sm one">${k("sub", s)}</span></div>${pill(s)}</div>
 <div class="m">${m("CPU", "cpu", "cpu")}${m("内存", "mem", "memt")}${m("磁盘", "dsk", "dskt")}${m("Swap", "swp", "swpt")}</div>
 <div class="net"><div class="stack"><span class="key" style="--c:var(--down)"><i></i>下行 <b>${k("di", s)}</b></span><span class="key" style="--c:var(--up)"><i></i>上行 <b>${k("uo", s)}</b></span></div><svg data-sp></svg></div>${tags(s)}
 <div class="foot"><div><b>${k("tr", s)}</b><small>累计流量</small></div><div><b>${k("ld", s)}</b><small>负载</small></div><div><b>${k("tcp", s)}</b><small>TCP</small></div><div><b>${k("pr", s)}</b><small>进程</small></div></div></article>`;
 }
-function tightest() {
-  const a = st.servers.filter((s) => s.on).flatMap((s) => [[s, "内存", mem(s)], [s, "磁盘", dsk(s)]]).sort((x, y) => y[2] - x[2]).slice(0, 4);
-  return `<h2>最接近上限</h2><div>${a.map((r) => `<button data-o="${r[0].id}"><span>${esc(r[0].name)} <span class="dim">${r[1]}</span></span><span>${p1(r[2])}</span>${bar(r[2])}</button>`).join("")}</div>`;
+/* ---------- 最接近上限 ---------- */
+// 名称、占用百分比、已用、总量。CPU 每秒跳动，不参与排名，放在右侧「各项最高」
+const LIMITS = [["内存", mem, "mu", "mt"], ["磁盘", dsk, "du", "dt"], ["Swap", swp, "su", "swt"]];
+// 名称、排序依据、显示文字
+const TOPS = [["CPU 最高", (s) => s.cpu, V.cpu], ["负载最高", (s) => s.l[0], V.ld], ["下行最快", (s) => s.di, V.di], ["上行最快", (s) => s.uo, V.uo], ["流量最多", (s) => s.ti + s.to, V.tr], ["连接最多", (s) => s.tcp, V.tcp]];
+const EXPIRE = ["最近到期", (s) => -daysLeft(s), (s) => daysText(daysLeft(s))];
+/** 结构只在行数变化时重建，其余时候原地改数值，否则进度条的入场动画会随每次上报重播 */
+function tight() {
+  const e = $("#tight");
+  if (!e) return;
+  const on = st.servers.filter((s) => s.on), span = e._span || 1;
+  if (!on.length) return;
+  // 鼠标或键盘停在模块内时保持现有顺序，避免点击时目标被换掉
+  const keep = e._pick && e.matches(":hover,:focus-within") && [...e._pick.rank, ...e._pick.tops].every((r) => byId(r[0])?.on);
+  if (!keep) {
+    const dated = on.filter((s) => Number.isFinite(daysLeft(s)));
+    e._pick = {
+      rank: on.flatMap((s) => LIMITS.filter((l) => s[l[3]] > 0).map((l) => [s.id, l, l[1](s)])).sort((x, y) => y[2] - x[2]).slice(0, 9),
+      tops: (dated.length ? [...TOPS.slice(0, 5), EXPIRE] : TOPS).map((t) => [(t === EXPIRE ? dated : on).reduce((m, s) => (t[1](s) > t[1](m) ? s : m)).id, t]),
+    };
+  }
+  // 只占一列时与普通卡片等高，仅列 4 项；更宽时每列 3 项，最后一列留给「各项最高」
+  const rank = e._pick.rank.slice(0, span < 2 ? 4 : Math.min(3, span - 1) * 3), { tops } = e._pick;
+  const key = `${rank.length}/${tops.length}`;
+  if (e._key !== key) {
+    e._key = key;
+    e.innerHTML = `<div class="lim"><div class="row"><h2 class="grow">最接近上限</h2><span class="sm" data-over></span></div><div class="rk">${rank.map(() => `<button><span class="one"><b></b> <span class="dim"></span></span><b></b>${bar(0)}<small></small><small></small></button>`).join("")}</div></div>
+<div class="tops"><h2>各项最高</h2>${tops.map(() => '<button><span class="dim"></span><span class="one"></span><b></b></button>').join("")}</div>`;
+  }
+  const set = (el, v) => { if (el.textContent !== v) el.textContent = v; };
+  const over = on.flatMap((s) => LIMITS.map((l) => l[1](s))).filter((v) => v >= 80).length, o = e.querySelector("[data-over]");
+  set(o, over ? `${over} 项超过 80%` : "全部低于 80%"); o.className = `sm ${over ? "wtx" : "dim"}`;
+  e.querySelectorAll(".rk button").forEach((b, i) => {
+    const [id, [n, f, u, t]] = rank[i], s = byId(id), v = f(s), i2 = b.querySelector(".t i"), sm = b.querySelectorAll("small");
+    b.dataset.o = id;
+    set(b.querySelector(".one b"), s.name); set(b.querySelector(".dim"), n); set(b.children[1], p1(v));
+    i2.style.width = `${Math.min(100, v)}%`; i2.className = lvl(v);
+    set(sm[0], `${fb(s[u])} / ${fb(s[t])}`); set(sm[1], `剩 ${fb(Math.max(0, s[t] - s[u]))}`);
+  });
+  e.querySelectorAll(".tops button").forEach((b, i) => {
+    const [id, [n, , text]] = tops[i], s = byId(id);
+    b.dataset.o = id; set(b.children[0], n); set(b.children[1], s.name); set(b.children[2], text(s));
+  });
 }
 
 const filters = () => {
@@ -314,9 +361,15 @@ function fill() {
   // 先还原再测量：旧的跨列会撑出多余的列，窗口变窄后算出的列数会偏大
   e.style.gridColumn = "";
   const cols = getComputedStyle(e.parentNode).gridTemplateColumns.split(" ").length;
-  e.style.gridColumn = `span ${cols - ((e.parentNode.children.length - 1) % cols)}`;
+  e._span = cols - ((e.parentNode.children.length - 1) % cols);
+  e.style.gridColumn = `span ${e._span}`;
+  // 与其他卡片并排且只占一列时精简内容；手机上独占一行，可以完整显示
+  e.classList.toggle("thin", e._span < 2 && cols > 1);
+  e.classList.toggle("solo", cols < 2);
 }
-addEventListener("resize", fill);
+addEventListener("resize", () => { fill(); tight(); });
+// 列表各列的固定宽度，按最长的数值预留；名称列占用剩余空间。若由内容决定列宽，网速变化会让整张表抽动
+const COLS = [["名称"], ["状态", 104], ["CPU", 104], ["内存", 104], ["磁盘", 104], ["下行", 100], ["上行", 100], ["累计流量", 92], ["负载", 76], ["运行", 88]];
 let order = [], orderAt = 0, sig = "";
 function list(force, enter = force) {
   const f = filters();
@@ -336,7 +389,7 @@ function list(force, enter = force) {
     document.body.classList.toggle("lite", st.servers.length > 60);
     const none = `<div class="glass empty">${st.servers.length ? "没有符合条件的服务器，换个关键词或分组试试。" : "暂时没有服务器数据。"}</div>`;
     if (!a.length) $("#list").innerHTML = none;
-    else if (ui.mode === "table") $("#list").innerHTML = `<div class="glass tbl"><table><thead><tr>${["名称", "状态", "CPU", "内存", "磁盘", "下行", "上行", "累计流量", "负载", "运行"].map((t) => `<th>${t}</th>`).join("")}</tr></thead><tbody>${a.map((s) => `<tr class="go" data-o="${s.id}" data-id="${s.id}"><td><button data-o="${s.id}"><b>${esc(s.name)}</b></button> <span class="dim sm">${esc(s.os)}</span></td><td>${pill(s)}</td><td>${k("cpu", s)}${bar(s.cpu, "cpu")}</td><td>${k("memp", s)}${bar(mem(s), "mem")}</td><td>${k("dskp", s)}${bar(dsk(s), "dsk")}</td><td>${k("di", s)}</td><td>${k("uo", s)}</td><td>${k("tr", s)}</td><td>${k("ld", s)}</td><td>${k("up", s)}</td></tr>`).join("")}</tbody></table></div>`;
+    else if (ui.mode === "table") $("#list").innerHTML = `<div class="glass tbl"><table class="fixed"><thead><tr>${COLS.map(([t, w]) => `<th${w ? ` style="width:${w}px"` : ""}>${t}</th>`).join("")}</tr></thead><tbody>${a.map((s) => `<tr class="go" data-o="${s.id}" data-id="${s.id}"><td class="nmc"><button data-o="${s.id}"><b>${esc(s.name)}</b></button> <span class="dim sm">${esc(s.os)}</span></td><td>${pill(s)}</td><td>${k("cpu", s)} <span class="dim sm">${k("core", s)}</span>${bar(s.cpu, "cpu")}</td><td>${k("memp", s)}${bar(mem(s), "mem")}</td><td>${k("dskp", s)}${bar(dsk(s), "dsk")}</td><td>${k("di", s)}</td><td>${k("uo", s)}</td><td>${k("tr", s)}</td><td>${k("ld", s)}</td><td>${k("up", s)}</td></tr>`).join("")}</tbody></table></div>`;
     else $("#list").innerHTML = `<div class="cards ${ui.mode === "compact" ? "compact" : ""}">${a.map(card).join("")}${ui.g === "all" && !q && st.servers.some((s) => s.on) ? '<section class="glass card tight" id="tight"></section>' : ""}</div>`;
   }
   if (enter && moving()) {
@@ -352,8 +405,7 @@ function list(force, enter = force) {
     const sp = el.querySelector("[data-sp]"), b = buf.get(s.id);
     if (sp && b && sp.clientWidth) chart(sp, [{ d: b.di, c: "var(--down)" }, { d: b.uo, c: "var(--up)" }], b.t, fs, { spark: 1, flow: 1 });
   }
-  fill();
-  if ($("#tight") && !$("#tight").contains(document.activeElement)) $("#tight").innerHTML = tightest();
+  fill(); tight();
 }
 
 /* ---------- 详情 ---------- */
@@ -375,7 +427,7 @@ const ranges = () => {
 const COL = ["var(--down)", "var(--up)", "var(--third)", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
 function specs(s) {
   const sp = (a, b) => (b ? `<div><small>${a}</small><b>${esc(b)}</b></div>` : "");
-  return sp("系统", s.os) + sp("已运行", s.on ? upText(s.up) : "离线") + sp("负载 1 / 5 / 15", s.l.map((v) => v.toFixed(2)).join(" / ")) + sp("进程", String(s.pr))
+  return sp("系统", s.os) + sp("CPU 核心", V.core(s)) + sp("已运行", s.on ? upText(s.up) : "离线") + sp("负载 1 / 5 / 15", s.l.map((v) => v.toFixed(2)).join(" / ")) + sp("进程", String(s.pr))
     + sp("内存", V.memt(s)) + sp("磁盘", V.dskt(s)) + sp("累计下行 / 上行", `${fb(s.ti, 0)} / ${fb(s.to, 0)}`) + sp("TCP / UDP", `${s.tcp} / ${s.udp}`)
     + sp("Swap", V.swpt(s)) + sp("架构", s.arch) + sp("启动时间", s.boot ? new Date(s.boot * 1000).toLocaleString("zh-CN", { hour12: false }) : "") + sp("Agent", s.ver)
     + (s.temp.length ? sp("最高温度", `${Math.max(...s.temp).toFixed(0)} °C`) : "") + (s.gpuN.length ? sp("GPU", s.gpuN.map((n, i) => `${n}${s.gpu[i] != null ? ` ${p1(s.gpu[i])}` : ""}`).join("、")) : "");
